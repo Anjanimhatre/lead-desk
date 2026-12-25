@@ -7,11 +7,13 @@ export default function EnquiryForm() {
   const [form, setForm] = useState(empty);
   const [submissionId, setSubmissionId] = useState(() => crypto.randomUUID());
   const [status, setStatus] = useState('');
+  const [sending, setSending] = useState(false);
 
   const update = (field) => (e) => setForm({ ...form, [field]: e.target.value });
 
   async function submit(e) {
     e.preventDefault();
+    setSending(true);
     setStatus('Sending...');
     try {
       await api('/leads', { method: 'POST', body: { ...form, submission_id: submissionId } });
@@ -19,8 +21,10 @@ export default function EnquiryForm() {
       setForm(empty);
       setSubmissionId(crypto.randomUUID());
     } catch (err) {
-      setStatus(err.message);
-    }
+  setStatus(err.message);
+} finally {
+  setSending(false);
+}
   }
 
   return (
@@ -36,7 +40,7 @@ export default function EnquiryForm() {
           <option value="accounts">Billing question</option>
         </select>
         <textarea placeholder="How can we help?" value={form.message} onChange={update('message')} />
-        <button type="submit">Send</button>
+        <button type="submit" disabled={sending}>Send</button>
       </form>
       {status && <p>{status}</p>}
     </section>

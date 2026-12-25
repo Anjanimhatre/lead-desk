@@ -22,7 +22,8 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
     req.user = user;
     next();
   }
-    // Returns the lead only if this user is allowed to see it.
+
+  // Returns the lead only if this user is allowed to see it.
   function findLead(user, id) {
     const scope = leadScope(user);
     return db.prepare(`SELECT * FROM leads WHERE id = ? AND ${scope.where}`).get(Number(id), ...scope.params);
@@ -42,15 +43,31 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
     }
     const leadTeam = TEAMS.includes(team) ? team : 'sales';
 
-    await mailer.send({
-      to: email,
-      subject: 'Thanks for your enquiry',
-      body: `Hi ${name.trim()}, thanks for getting in touch. Our ${leadTeam} team will reply shortly.`,
-    });
+    const submissionId = submission_id || null;
 
+    // Save first. The unique index rejects a repeat, even from another Lambda copy.
     const result = db
-      .prepare('INSERT INTO leads (name, email, phone, message, team, submission_id) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(name.trim(), email.trim(), phone ?? null, message.trim(), leadTeam, submission_id ?? null);
+      .prepare(
+        `INSERT INTO leads (name, email, phone, message, team, submission_id) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (submission_id) DO NOTHING`,
+      )
+      .run(name.trim(), email.trim(), phone ?? null, message.trim(), leadTeam, submissionId);
+
+    if (result.changes === 0) {
+      const { id } = db.prepare('SELECT id FROM leads WHERE submission_id = ?').get(submissionId);
+      return res.status(200).json({ id });
+    }
+
+    try {
+      await mailer.send({
+        to: email.trim(),
+        subject: 'Thanks for your enquiry',
+        body: `Hi ${name.trim()}, thanks for getting in touch. Our ${leadTeam} team will reply shortly.`,
+      });
+    } catch (err) {
+      // The lead is saved, so a mail failure must not fail the enquiry.
+      console.error('Thank-you email failed for lead', Number(result.lastInsertRowid), err.message);
+    }
 
     res.status(201).json({ id: Number(result.lastInsertRowid) });
   });
@@ -63,7 +80,7 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
     res.json({ leadsToday });
   });
 
-    app.get('/api/leads', requireUser, (req, res) => {
+  app.get('/api/leads', requireUser, (req, res) => {
     const scope = leadScope(req.user);
     // One query for everything: each round trip costs about 10 ms.
     const rows = db
@@ -79,7 +96,7 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
     res.json(rows);
   });
 
-    app.get('/api/leads/:id', requireUser, (req, res) => {
+  app.get('/api/leads/:id', requireUser, (req, res) => {
     const lead = findLead(req.user, req.params.id);
     if (!lead) return res.status(404).json({ error: 'Lead not found' });
 
@@ -106,18 +123,6 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
     res.status(201).json({ id: Number(result.lastInsertRowid) });
   });
 
-  app.post('/api/leads/:id/notes', requireUser, (req, res) => {
-    const text = req.body?.text?.trim();
-    if (!text) return res.status(400).json({ error: 'Note text is required' });
-    const lead = db.prepare('SELECT id FROM leads WHERE id = ?').get(Number(req.params.id));
-    if (!lead) return res.status(404).json({ error: 'Lead not found' });
-
-    const result = db
-      .prepare('INSERT INTO notes (lead_id, author_id, body, content) VALUES (?, ?, ?, ?)')
-      .run(lead.id, req.user.id, text, text);
-    res.status(201).json({ id: Number(result.lastInsertRowid) });
-  });
-
   // Called by the scheduler every morning at 9:00 AM IST.
   app.post('/api/internal/digest', async (req, res) => {
     res.json(await runDigest(db, mailer, clock()));
@@ -125,14 +130,3 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
 
   return app;
 }
-
-
-
-
-
-
-
-
-
-
-
