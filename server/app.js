@@ -22,6 +22,11 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
     req.user = user;
     next();
   }
+    // Returns the lead only if this user is allowed to see it.
+  function findLead(user, id) {
+    const scope = leadScope(user);
+    return db.prepare(`SELECT * FROM leads WHERE id = ? AND ${scope.where}`).get(Number(id), ...scope.params);
+  }
 
   app.get('/api/health', (req, res) => res.json({ ok: true }));
 
@@ -58,23 +63,24 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
     res.json({ leadsToday });
   });
 
-  app.get('/api/leads', requireUser, (req, res) => {
+    app.get('/api/leads', requireUser, (req, res) => {
     const scope = leadScope(req.user);
-    const leads = db
-      .prepare(`SELECT * FROM leads WHERE ${scope.where} ORDER BY created_at DESC`)
+    // One query for everything: each round trip costs about 10 ms.
+    const rows = db
+      .prepare(
+        `SELECT leads.*, users.name AS owner_name,
+           (SELECT COUNT(*) FROM notes WHERE notes.lead_id = leads.id) AS notes_count
+         FROM leads LEFT JOIN users ON users.id = leads.owner_id
+         WHERE ${scope.where}
+         ORDER BY leads.created_at DESC`,
+      )
       .all(...scope.params);
-
-    const rows = leads.map((lead) => {
-      const owner = lead.owner_id ? db.prepare('SELECT name FROM users WHERE id = ?').get(lead.owner_id) : null;
-      const { count } = db.prepare('SELECT COUNT(*) AS count FROM notes WHERE lead_id = ?').get(lead.id);
-      return { ...lead, owner_name: owner?.name ?? null, notes_count: count };
-    });
 
     res.json(rows);
   });
 
-  app.get('/api/leads/:id', requireUser, (req, res) => {
-    const lead = db.prepare('SELECT * FROM leads WHERE id = ?').get(Number(req.params.id));
+    app.get('/api/leads/:id', requireUser, (req, res) => {
+    const lead = findLead(req.user, req.params.id);
     if (!lead) return res.status(404).json({ error: 'Lead not found' });
 
     const notes = db
@@ -86,6 +92,18 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
       .all(lead.id);
 
     res.json({ ...lead, notes });
+  });
+
+  app.post('/api/leads/:id/notes', requireUser, (req, res) => {
+    const text = req.body?.text?.trim();
+    if (!text) return res.status(400).json({ error: 'Note text is required' });
+    const lead = findLead(req.user, req.params.id);
+    if (!lead) return res.status(404).json({ error: 'Lead not found' });
+
+    const result = db
+      .prepare('INSERT INTO notes (lead_id, author_id, body, content) VALUES (?, ?, ?, ?)')
+      .run(lead.id, req.user.id, text, text);
+    res.status(201).json({ id: Number(result.lastInsertRowid) });
   });
 
   app.post('/api/leads/:id/notes', requireUser, (req, res) => {
@@ -107,3 +125,14 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
 
   return app;
 }
+
+
+
+
+
+
+
+
+
+
+
